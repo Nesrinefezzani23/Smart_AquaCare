@@ -49,6 +49,8 @@ extern "C" {
 
 /* USER CODE END EM */
 
+void HAL_TIM_MspPostInit(TIM_HandleTypeDef *htim);
+
 /* Exported functions prototypes ---------------------------------------------*/
 void Error_Handler(void);
 
@@ -57,6 +59,26 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define PUMP_Pin GPIO_PIN_4
+#define PUMP_GPIO_Port GPIOA
+#define FAN_Pin GPIO_PIN_5
+#define FAN_GPIO_Port GPIOA
+#define BUZZER_Pin GPIO_PIN_1
+#define BUZZER_GPIO_Port GPIOB
+#define EMERGENCY_BUTTON_Pin GPIO_PIN_10
+#define EMERGENCY_BUTTON_GPIO_Port GPIOB
+#define EMERGENCY_BUTTON_EXTI_IRQn EXTI15_10_IRQn
+#define DIAGNOSTICS_BUTTON_Pin GPIO_PIN_11
+#define DIAGNOSTICS_BUTTON_GPIO_Port GPIOB
+#define DIAGNOSTICS_BUTTON_EXTI_IRQn EXTI15_10_IRQn
+#define LED_GREEN_Pin GPIO_PIN_12
+#define LED_GREEN_GPIO_Port GPIOD
+#define LED_ORANGE_Pin GPIO_PIN_13
+#define LED_ORANGE_GPIO_Port GPIOD
+#define LED_RED_Pin GPIO_PIN_14
+#define LED_RED_GPIO_Port GPIOD
+#define LED_BLUE_Pin GPIO_PIN_15
+#define LED_BLUE_GPIO_Port GPIOD
 
 /* USER CODE BEGIN Private defines */
 
