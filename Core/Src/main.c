@@ -22,40 +22,16 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "stm32f4xx_hal.h"
+#include <global.h>
 
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-uint16_t adc_buffer[4] = {0};
-int water_level_pct = 0; // percentatge based
-int water_reading = 0;
-int water_threshhold = 23;
-
-int temperature = 0;
-int temperature_reading = 0;// Température en °C (LM35)
-int temperature_threshhold = 50;
-
-int light_pct = 0;
-int light_reading = 0;
-
-int humidity_pct = 0;
-int humidity_reading = 0;
-
-uint8_t pump_on = 0;             // 1 = pompe active
-uint8_t fan_on = 0;              // 1 = ventilateur actif
-
-//TODO: verify the diagnostics range values
-int diagnostics_temp_range[2] = {-50, 125};
-int diagnostics_water_level_range[2] = {0, 100};
-int diagnostics_light_range[2] = {0, 100};
-int diagnostics_humidity_range[2] = {0, 100};
 
 
 
-//modes
-uint8_t emergency_mode = 0;
-uint8_t diagnostics_mode = 0;
+
 //volatile uint8_t adc_ready = 0;  // Flag : données ADC prêtes
 
 /* USER CODE END PTD */
@@ -81,6 +57,9 @@ TIM_HandleTypeDef htim7;
 
 /* USER CODE BEGIN PV */
 
+uint8_t idle_pending = 1;
+
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -101,6 +80,7 @@ static void MX_TIM3_Init(void);
 // scenario 1
 void begin_diagnostics()
 {
+
 	char output_buffer[16];
 	  HD44780_Clear();
 	  HD44780_SetCursor(0,0);
@@ -213,33 +193,43 @@ void begin_diagnostics()
 				  HAL_Delay(2000);
 			  }
 
+			  //fan test **************************************************
+			  HD44780_Clear();
+			  HAL_Delay(1000);
+			  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_SET);
+			  HAL_Delay(2000);
+			  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
+			  HD44780_SetCursor(0,0);
+			  HD44780_PrintStr("Fan OK");
+			  HAL_Delay(2000);
+
+			  //pump test **************************************************
+			  HD44780_Clear();
+			  HAL_Delay(1000);
+			  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET);
+			  HAL_Delay(2000);
+			  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_RESET);
+			  HD44780_SetCursor(0,0);
+			  HD44780_PrintStr("Pump OK");
+
+
+			  HAL_Delay(2000);
+
 	  //buzzer test **************************************************
 	  HD44780_Clear();
 	  HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
-	  HAL_Delay(500);
+	  HAL_Delay(1000);
 	  HAL_TIM_PWM_Stop(&htim3, TIM_CHANNEL_1);
 	  HD44780_SetCursor(0,0);
 	  HD44780_PrintStr("Buzzer OK");
 	  HAL_Delay(2000);
 
-	  //pump test **************************************************
-	  HD44780_Clear();
-	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET);
-	  HAL_Delay(1000);
-	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_RESET);
-	  HD44780_SetCursor(0,0);
-	  HD44780_PrintStr("Pump OK");
-	  HAL_Delay(2000);
 
 
-	  //fan test **************************************************
-	  HD44780_Clear();
-	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_SET);
-	  HAL_Delay(1000);
-	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
-	  HD44780_SetCursor(0,0);
-	  HD44780_PrintStr("Fan OK");
-	  HAL_Delay(2000);
+
+
+
+
 
 
 
@@ -248,10 +238,22 @@ void begin_diagnostics()
 	  HD44780_SetCursor(0,0);
 	  HD44780_PrintStr("Diagnostic");
 	  HD44780_SetCursor(0,1);
-	  HD44780_PrintStr("terminé");
+	  HD44780_PrintStr("termine");
+	  HAL_Delay(2000);
+	  HD44780_Clear();
 
 
 
+}
+
+void idle_output()
+{
+	  HD44780_Clear();
+	  HD44780_SetCursor(0,0);
+	  HD44780_PrintStr("Surveillance");
+	  HD44780_SetCursor(10,1);
+	  HD44780_PrintStr("Active");
+	  HAL_Delay(2000);
 }
 
 
@@ -319,6 +321,15 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 
 void begin_emergency()
 {
+	  HD44780_Init(2);
+	  HD44780_Backlight();
+	  HD44780_Clear();
+	  HD44780_SetCursor(0,0);
+	  HD44780_PrintStr("Emergency");
+	  HD44780_SetCursor(0,1);
+	  HD44780_PrintStr("Active");
+	  HAL_Delay(2000);
+
     if (water_level_pct < water_threshhold && !pump_on)
     {
         HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET);  // Pump ON
@@ -338,29 +349,42 @@ void begin_emergency()
 
     }
 
+
+	  //TODO: edit with fan
+	  while (temperature > temperature_threshhold)
+	  {
+
+	  }
+
+	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);  // Fan OFF
+	  HAL_GPIO_WritePin(GPIOD, LED_BLUE_Pin, GPIO_PIN_RESET); // Blue LED OFF
+	  fan_on = 0;
+
+
+
 }
 
 
 // TODO: edit with buttons, pump and fan
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
+    // Confirm the pin is ACTUALLY pressed
+    if (GPIO_Pin == GPIO_PIN_10 &&
+        HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_10) != GPIO_PIN_SET)
+        return; // noise
+
+    if (GPIO_Pin == GPIO_PIN_11 &&
+        HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_11) != GPIO_PIN_SET)
+        return; // noise
+
 
     if (GPIO_Pin == GPIO_PIN_10)  // Emergency Button on PB10
     {
-    	emergency_mode = 1;
-
-
-       // if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_10) == GPIO_PIN_SET)
-        //{
-
-
-            // Pump: activate if water level low
-
-       // }
+    	mode = EMERGENCY_MODE;
     }
     else if(GPIO_Pin == GPIO_PIN_11)
     {
-    	diagnostics_mode = 1;
+    	mode = DIAGNOSTICS_MODE;
     }
 }
 
@@ -408,6 +432,8 @@ int main(void)
 
   HAL_GPIO_WritePin(GPIOD, LED_GREEN_Pin, GPIO_PIN_SET);
 
+
+
   HD44780_Init(2);
   HD44780_Clear();
   HD44780_Backlight();
@@ -415,51 +441,54 @@ int main(void)
   HD44780_PrintStr("Demarrage...");
   HAL_Delay(1000);
 
-  HD44780_Clear();
-  HD44780_SetCursor(0,0);
-  HD44780_PrintStr("Surveillance");
-  HD44780_SetCursor(10,1);
-  HD44780_PrintStr("Active");
-  HAL_Delay(2000);
 
 
 
-  //HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_RESET);
 
 
- // HAL_GPIO_EXTI_Callback(GPIO_PIN_11);
+
 
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+
   while (1)
   {
-	  //flags block
-	  if(diagnostics_mode)
-	  {
-		  begin_diagnostics();
-		  diagnostics_mode = 0;
-	  }
 
-	  if(emergency_mode)
-	  {
-		  begin_emergency();
-		  emergency_mode = 0;
-	  }
 
 	  /* USER CODE BEGIN WHILE */
 
 
-
-	  //TODO: edit with fan
-	  if (fan_on && (temperature <= temperature_threshhold))
+	  //state machine block ***************************************************
+	  switch(mode)
 	  {
-		  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);  // Fan OFF
-		  HAL_GPIO_WritePin(GPIOD, LED_BLUE_Pin, GPIO_PIN_RESET); // Blue LED OFF
-		  fan_on = 0;
+	  case DIAGNOSTICS_MODE:
+		  begin_diagnostics();
+		  mode = IDLE_MODE;
+		  idle_pending = 1;
+		  break;
+	  case EMERGENCY_MODE:
+		  begin_emergency();
+		  mode = IDLE_MODE;
+		  idle_pending = 1;
+		  break;
+	  case IDLE_MODE:
+		  if(idle_pending)
+		  {
+			  idle_output();
+			  idle_pending = 0;
+		  }
+		  break;
+	  default:
+		  break;
 	  }
+
+
+
+
+
 
 	  /*************************************************************/
 
@@ -509,7 +538,7 @@ void SystemClock_Config(void)
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
   RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
-  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
 
   if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1) != HAL_OK)
   {
@@ -558,7 +587,7 @@ static void MX_ADC2_Init(void)
   */
   sConfig.Channel = ADC_CHANNEL_0;
   sConfig.Rank = 1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_480CYCLES;
+  sConfig.SamplingTime = ADC_SAMPLETIME_144CYCLES;
   if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
   {
     Error_Handler();
@@ -577,6 +606,7 @@ static void MX_ADC2_Init(void)
   */
   sConfig.Channel = ADC_CHANNEL_2;
   sConfig.Rank = 3;
+  sConfig.SamplingTime = ADC_SAMPLETIME_480CYCLES;
   if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
   {
     Error_Handler();
@@ -649,7 +679,7 @@ static void MX_TIM3_Init(void)
 
   /* USER CODE END TIM3_Init 1 */
   htim3.Instance = TIM3;
-  htim3.Init.Prescaler = 50-1;
+  htim3.Init.Prescaler = 168-1;
   htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
   htim3.Init.Period = 1000-1;
   htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
@@ -752,7 +782,7 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOD_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, PUMP_Pin|FAN_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, PUMP_Pin|FAN_Pin|GPIO_PIN_7, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(BUZZER_GPIO_Port, BUZZER_Pin, GPIO_PIN_RESET);
@@ -760,8 +790,8 @@ static void MX_GPIO_Init(void)
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOD, LED_GREEN_Pin|LED_ORANGE_Pin|LED_RED_Pin|LED_BLUE_Pin, GPIO_PIN_RESET);
 
-  /*Configure GPIO pins : PUMP_Pin FAN_Pin */
-  GPIO_InitStruct.Pin = PUMP_Pin|FAN_Pin;
+  /*Configure GPIO pins : PUMP_Pin FAN_Pin PA7 */
+  GPIO_InitStruct.Pin = PUMP_Pin|FAN_Pin|GPIO_PIN_7;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
