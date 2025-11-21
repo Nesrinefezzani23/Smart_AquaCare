@@ -80,6 +80,7 @@ static void MX_TIM3_Init(void);
 // scenario 1
 void begin_diagnostics()
 {
+	HAL_ADC_Start_DMA(&hadc2, (uint32_t*)adc_buffer, 4);
 
 	char output_buffer[16];
 	  HD44780_Clear();
@@ -296,10 +297,8 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc)
     humidity_pct = 100 - ((adc_buffer[3] * 100.0f) / 4095.0f);
 
 
-    //adc_ready = 1;  // Signal : données prêtes
   }
 
-  //HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_buffer, 2);
 }
 
 
@@ -313,6 +312,8 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
         HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_RESET);
         HAL_GPIO_WritePin(GPIOD, LED_RED_Pin, GPIO_PIN_RESET);
         pump_on = 0;
+        if(!fan_on && !pump_on)
+        	HAL_TIM_PWM_Stop(&htim3, TIM_CHANNEL_1);
 
         // Stop the timer (optional for tim7?)
         HAL_TIM_Base_Stop_IT(htim);
@@ -330,10 +331,20 @@ void begin_emergency()
 	  HD44780_PrintStr("Active");
 	  HAL_Delay(2000);
 
+
+	  HAL_ADC_Start_DMA(&hadc2, (uint32_t*)adc_buffer, 4);
+
     if (water_level_pct < water_threshhold && !pump_on)
     {
         HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET);  // Pump ON
-        HAL_GPIO_WritePin(GPIOD, LED_RED_Pin, GPIO_PIN_SET);  // Red LED ON (pump indicator)
+
+        //RED led visual feedback
+        HAL_GPIO_WritePin(GPIOD, LED_RED_Pin, GPIO_PIN_SET);
+
+        //buzzer audio feedback
+        HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
+
+
         pump_on = 1;
 
         __HAL_TIM_SET_COUNTER(&htim7, 0);  // Reset TIM7
@@ -345,6 +356,9 @@ void begin_emergency()
     {
         HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_SET);  // Fan ON
         HAL_GPIO_WritePin(GPIOD, LED_BLUE_Pin, GPIO_PIN_SET);  // Blue LED ON (fan indicator)
+
+        //buzzer audio feedback
+        HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
         fan_on = 1;
 
     }
@@ -353,13 +367,16 @@ void begin_emergency()
 	  //TODO: edit with fan
 	  while (temperature > temperature_threshhold)
 	  {
-
+		  HAL_ADC_Start_DMA(&hadc2, (uint32_t*)adc_buffer, 4);
 	  }
 
 	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);  // Fan OFF
 	  HAL_GPIO_WritePin(GPIOD, LED_BLUE_Pin, GPIO_PIN_RESET); // Blue LED OFF
 	  fan_on = 0;
 
+
+	  if(!fan_on && !pump_on)
+		  HAL_TIM_PWM_Stop(&htim3, TIM_CHANNEL_1);
 
 
 }
@@ -368,14 +385,7 @@ void begin_emergency()
 // TODO: edit with buttons, pump and fan
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-    // Confirm the pin is ACTUALLY pressed
-    if (GPIO_Pin == GPIO_PIN_10 &&
-        HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_10) != GPIO_PIN_SET)
-        return; // noise
 
-    if (GPIO_Pin == GPIO_PIN_11 &&
-        HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_11) != GPIO_PIN_SET)
-        return; // noise
 
 
     if (GPIO_Pin == GPIO_PIN_10)  // Emergency Button on PB10
@@ -440,7 +450,6 @@ int main(void)
   HD44780_SetCursor(0,0);
   HD44780_PrintStr("Demarrage...");
   HAL_Delay(1000);
-
 
 
 
@@ -570,14 +579,14 @@ static void MX_ADC2_Init(void)
   hadc2.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV2;
   hadc2.Init.Resolution = ADC_RESOLUTION_12B;
   hadc2.Init.ScanConvMode = ENABLE;
-  hadc2.Init.ContinuousConvMode = ENABLE;
+  hadc2.Init.ContinuousConvMode = DISABLE;
   hadc2.Init.DiscontinuousConvMode = DISABLE;
   hadc2.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;
   hadc2.Init.ExternalTrigConv = ADC_SOFTWARE_START;
   hadc2.Init.DataAlign = ADC_DATAALIGN_RIGHT;
   hadc2.Init.NbrOfConversion = 4;
   hadc2.Init.DMAContinuousRequests = ENABLE;
-  hadc2.Init.EOCSelection = ADC_EOC_SEQ_CONV;
+  hadc2.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
   if (HAL_ADC_Init(&hadc2) != HAL_OK)
   {
     Error_Handler();
