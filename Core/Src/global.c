@@ -19,10 +19,10 @@ uint8_t pump_on = 0;             // 1 = pompe active
 uint8_t fan_on = 0;              // 1 = ventilateur actif
 
 //TODO: verify the diagnostics range values
-int diagnostics_temp_range[2] = {-50, 125};
-int diagnostics_water_level_range[2] = {0, 100};
-int diagnostics_light_range[2] = {0, 100};
-int diagnostics_humidity_range[2] = {0, 100};
+int diagnostics_temp_range[2] = {22, 28};      // Température en degrés Celsius
+int diagnostics_water_level_range[2] = {80, 100}; // Niveau d'eau (en pourcentage, par exemple)
+int diagnostics_light_range[2] = {30, 80};    // Luminosité (en valeur relative, jour)
+int diagnostics_humidity_range[2] = {0, 60};   // Humidité ambiante (en pourcentage)
 
 //modes
 uint8_t emergency_mode = 0;

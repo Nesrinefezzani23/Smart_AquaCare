@@ -53,11 +53,25 @@ DMA_HandleTypeDef hdma_adc2;
 I2C_HandleTypeDef hi2c1;
 
 TIM_HandleTypeDef htim3;
+TIM_HandleTypeDef htim6;
 TIM_HandleTypeDef htim7;
 
 /* USER CODE BEGIN PV */
 
 uint8_t idle_pending = 1;
+/* ADC and actuator handling flags */
+volatile uint8_t adc_ready = 0; /* set in ADC callback */
+volatile uint8_t anomaly_flag = 0; /* 1 when any critical anomaly present */
+uint32_t anomaly_blink_ts = 0;
+
+/* EXTI debounce */
+static uint32_t last_exti_tick = 0;
+#define EXTI_DEBOUNCE_MS 150
+
+/* thresholds for anomaly (tweak as needed) */
+#define WATER_CRITICAL 10
+#define HUMIDITY_CRITICAL 80
+#define TEMP_CRITICAL (diagnostics_temp_range[1] + 10)
 
 
 /* USER CODE END PV */
@@ -70,6 +84,7 @@ static void MX_ADC2_Init(void);
 static void MX_TIM7_Init(void);
 static void MX_I2C1_Init(void);
 static void MX_TIM3_Init(void);
+static void MX_TIM6_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -88,6 +103,7 @@ void begin_diagnostics()
 	  HD44780_PrintStr("Verification");
 	  HD44780_SetCursor(0,1);
 	  HD44780_PrintStr("systeme");
+	  HAL_Delay(2000);
 
 	// temperature sensor test *******************************************
 	  HD44780_Clear();
@@ -296,6 +312,9 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc)
     humidity_reading = adc_buffer[3];
     humidity_pct = 100 - ((adc_buffer[3] * 100.0f) / 4095.0f);
 
+    /* signal main loop to process the new values and update LCD */
+    adc_ready = 1;
+
 
   }
 
@@ -306,7 +325,12 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc)
 // TODO: edit with pump
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-    if (htim->Instance == TIM7)
+	if (htim->Instance == TIM6)
+	    {
+	        // TIM6: Déclenchement ADC toutes les 100ms
+	        HAL_ADC_Start_DMA(&hadc2, (uint32_t*)adc_buffer, 4);
+	    }
+	else if (htim->Instance == TIM7)
     {
         // Stop the pump
         HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_RESET);
@@ -334,34 +358,34 @@ void begin_emergency()
 
 	  HAL_ADC_Start_DMA(&hadc2, (uint32_t*)adc_buffer, 4);
 
-    if (water_level_pct < water_threshhold && !pump_on)
-    {
-        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET);  // Pump ON
+	  if (water_level_pct < water_threshhold && !pump_on)
+	  {
+		  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET);  // Pump ON
 
-        //RED led visual feedback
-        HAL_GPIO_WritePin(GPIOD, LED_RED_Pin, GPIO_PIN_SET);
+		  //RED led visual feedback
+		  HAL_GPIO_WritePin(GPIOD, LED_RED_Pin, GPIO_PIN_SET);
 
-        //buzzer audio feedback
-        HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
+		  //buzzer audio feedback
+		  HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
 
 
-        pump_on = 1;
+		  pump_on = 1;
 
-        __HAL_TIM_SET_COUNTER(&htim7, 0);  // Reset TIM7
-        HAL_TIM_Base_Start_IT(&htim7);  // Start TIM7 for auto-stop
-    }
+		  __HAL_TIM_SET_COUNTER(&htim7, 0);  // Reset TIM7
+		  HAL_TIM_Base_Start_IT(&htim7);  // Start TIM7 for auto-stop
+	  }
 
-    // Fan: activate if temperature high
-    if (temperature > temperature_threshhold && !fan_on)
-    {
-        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_SET);  // Fan ON
-        HAL_GPIO_WritePin(GPIOD, LED_BLUE_Pin, GPIO_PIN_SET);  // Blue LED ON (fan indicator)
+	  // Fan: activate if temperature high
+	  if (temperature > temperature_threshhold && !fan_on)
+	  {
+		  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_SET);  // Fan ON
+		  HAL_GPIO_WritePin(GPIOD, LED_BLUE_Pin, GPIO_PIN_SET);  // Blue LED ON (fan indicator)
 
-        //buzzer audio feedback
-        HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
-        fan_on = 1;
+		  //buzzer audio feedback
+		  HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
+		  fan_on = 1;
 
-    }
+	  }
 
 
 	  //TODO: edit with fan
@@ -386,16 +410,30 @@ void begin_emergency()
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
 
+  uint32_t now = HAL_GetTick();
 
+  /* simple debounce: ignore interrupts that occur very close together */
+  if ((now - last_exti_tick) < EXTI_DEBOUNCE_MS)
+  {
+    return;
+  }
+  last_exti_tick = now;
 
-    if (GPIO_Pin == GPIO_PIN_10)  // Emergency Button on PB10
+  /* Confirm pin is actually high before changing mode (avoid spurious IRQ) */
+  if (GPIO_Pin == GPIO_PIN_10)  /* Emergency Button on PB10 */
+  {
+    if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_10) == GPIO_PIN_SET)
     {
-    	mode = EMERGENCY_MODE;
+      mode = EMERGENCY_MODE;
     }
-    else if(GPIO_Pin == GPIO_PIN_11)
+  }
+  else if (GPIO_Pin == GPIO_PIN_11) /* Diagnostics Button on PB11 */
+  {
+    if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_11) == GPIO_PIN_SET)
     {
-    	mode = DIAGNOSTICS_MODE;
+      mode = DIAGNOSTICS_MODE;
     }
+  }
 }
 
 
@@ -436,10 +474,11 @@ int main(void)
   MX_TIM7_Init();
   MX_I2C1_Init();
   MX_TIM3_Init();
+  MX_TIM6_Init();
   /* USER CODE BEGIN 2 */
 
   HAL_ADC_Start_DMA(&hadc2, (uint32_t*)adc_buffer, 4);
-
+  HAL_TIM_Base_Start_IT(&htim6);
   HAL_GPIO_WritePin(GPIOD, LED_GREEN_Pin, GPIO_PIN_SET);
 
 
@@ -470,29 +509,161 @@ int main(void)
 	  /* USER CODE BEGIN WHILE */
 
 
-	  //state machine block ***************************************************
-	  switch(mode)
-	  {
-	  case DIAGNOSTICS_MODE:
-		  begin_diagnostics();
-		  mode = IDLE_MODE;
-		  idle_pending = 1;
-		  break;
-	  case EMERGENCY_MODE:
-		  begin_emergency();
-		  mode = IDLE_MODE;
-		  idle_pending = 1;
-		  break;
-	  case IDLE_MODE:
-		  if(idle_pending)
-		  {
-			  idle_output();
-			  idle_pending = 0;
-		  }
-		  break;
-	  default:
-		  break;
-	  }
+    /* Process ADC results and control actuators (non-blocking) */
+    if (adc_ready)
+    {
+      char line1[17];
+      char line2[17];
+
+      /* update LCD (safe in main context) */
+      /* Debug indicator: set orange LED while updating LCD to observe activity */
+      HAL_GPIO_WritePin(GPIOD, LED_ORANGE_Pin, GPIO_PIN_SET);
+      HD44780_Clear();
+      /* tiny delay to give HD44780 controller/I2C a moment */
+      HAL_Delay(20);
+      snprintf(line1, sizeof(line1), "W:%d%% T:%dC", water_level_pct, temperature);
+      snprintf(line2, sizeof(line2), "H:%d%% L:%d%%", humidity_pct, light_pct);
+      HD44780_SetCursor(0,0);
+      HD44780_PrintStr(line1);
+      HD44780_SetCursor(0,1);
+      HD44780_PrintStr(line2);
+      /* done updating LCD: clear debug indicator */
+      HAL_GPIO_WritePin(GPIOD, LED_ORANGE_Pin, GPIO_PIN_RESET);
+
+      /* Pump control: if water low -> start pump and TIM7 for auto-stop */
+      if (water_level_pct < water_threshhold && !pump_on)
+      {
+        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(GPIOD, LED_RED_Pin, GPIO_PIN_SET);
+        HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1); /* buzzer */
+        pump_on = 1;
+        /*__HAL_TIM_SET_COUNTER(&htim7, 0);
+        HAL_TIM_Base_Start_IT(&htim7);*/
+      }
+
+      /* Fan control: temp above threshold -> fan on; else off */
+      if (temperature > temperature_threshhold)
+      {
+        if (!fan_on)
+        {
+          HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_SET);
+          HAL_GPIO_WritePin(GPIOD, LED_BLUE_Pin, GPIO_PIN_SET);
+          HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1); /* short feedback */
+          fan_on = 1;
+        }
+      }
+      else
+      {
+        if (fan_on)
+        {
+          HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
+          HAL_GPIO_WritePin(GPIOD, LED_BLUE_Pin, GPIO_PIN_RESET);
+          fan_on = 0;
+        }
+      }
+
+      /* Lighting control: low light -> LED_ORANGE on (soft: could be PWM) */
+      if (light_pct < diagnostics_light_range[0])
+      {
+        HAL_GPIO_WritePin(GPIOD, LED_ORANGE_Pin, GPIO_PIN_SET);
+      }
+      else
+      {
+        HAL_GPIO_WritePin(GPIOD, LED_ORANGE_Pin, GPIO_PIN_RESET);
+      }
+
+      /* Normal operation LED */
+      if (!pump_on && !fan_on)
+        HAL_GPIO_WritePin(GPIOD, LED_GREEN_Pin, GPIO_PIN_SET);
+      else
+        HAL_GPIO_WritePin(GPIOD, LED_GREEN_Pin, GPIO_PIN_RESET);
+
+      /* Check critical anomalies */
+      anomaly_flag = 0;
+      if (water_level_pct < WATER_CRITICAL)
+      {
+        anomaly_flag = 1;
+        /* show anomaly on LCD with debug LED */
+        HAL_GPIO_WritePin(GPIOD, LED_ORANGE_Pin, GPIO_PIN_SET);
+        HD44780_Clear();
+        HAL_Delay(20);
+        HD44780_SetCursor(0,0);
+        HD44780_PrintStr("Alerte: Niveau d'eau");
+        HD44780_SetCursor(0,1);
+        HD44780_PrintStr("critique !");
+        HAL_GPIO_WritePin(GPIOD, LED_ORANGE_Pin, GPIO_PIN_RESET);
+        HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1); /* buzzer on */
+      }
+      else if (temperature > TEMP_CRITICAL)
+      {
+        anomaly_flag = 1;
+        HAL_GPIO_WritePin(GPIOD, LED_ORANGE_Pin, GPIO_PIN_SET);
+        HD44780_Clear();
+        HAL_Delay(20);
+        HD44780_SetCursor(0,0);
+        HD44780_PrintStr("Alerte: Temp trop");
+        HD44780_SetCursor(0,1);
+        HD44780_PrintStr("elevee !");
+        HAL_GPIO_WritePin(GPIOD, LED_ORANGE_Pin, GPIO_PIN_RESET);
+        HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
+      }
+      else if (humidity_pct > HUMIDITY_CRITICAL)
+      {
+        anomaly_flag = 1;
+        HAL_GPIO_WritePin(GPIOD, LED_ORANGE_Pin, GPIO_PIN_SET);
+        HD44780_Clear();
+        HAL_Delay(20);
+        HD44780_SetCursor(0,0);
+        HD44780_PrintStr("Alerte: Humidite");
+        HD44780_SetCursor(0,1);
+        HD44780_PrintStr("elevee !");
+        HAL_GPIO_WritePin(GPIOD, LED_ORANGE_Pin, GPIO_PIN_RESET);
+        HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
+      }
+
+      /* if anomaly, blink red LED (non-blocking) */
+      if (anomaly_flag)
+      {
+        anomaly_blink_ts = HAL_GetTick();
+        HAL_GPIO_TogglePin(GPIOD, LED_RED_Pin);
+      }
+
+      adc_ready = 0; /* consumed */
+    }
+
+    /* blink handling for anomaly (runs outside ADC processing) */
+    if (anomaly_flag)
+    {
+      if ((HAL_GetTick() - anomaly_blink_ts) > 500)
+      {
+        HAL_GPIO_TogglePin(GPIOD, LED_RED_Pin);
+        anomaly_blink_ts = HAL_GetTick();
+      }
+    }
+
+    //state machine block ***************************************************
+    switch(mode)
+    {
+    case DIAGNOSTICS_MODE:
+      begin_diagnostics();
+      mode = IDLE_MODE;
+      idle_pending = 1;
+      break;
+    case EMERGENCY_MODE:
+      begin_emergency();
+      mode = IDLE_MODE;
+      idle_pending = 1;
+      break;
+    case IDLE_MODE:
+      if(idle_pending)
+      {
+        idle_output();
+        idle_pending = 0;
+      }
+      break;
+    default:
+      break;
+    }
 
 
 
@@ -715,6 +886,44 @@ static void MX_TIM3_Init(void)
 
   /* USER CODE END TIM3_Init 2 */
   HAL_TIM_MspPostInit(&htim3);
+
+}
+
+/**
+  * @brief TIM6 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM6_Init(void)
+{
+
+  /* USER CODE BEGIN TIM6_Init 0 */
+
+  /* USER CODE END TIM6_Init 0 */
+
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM6_Init 1 */
+
+  /* USER CODE END TIM6_Init 1 */
+  htim6.Instance = TIM6;
+  htim6.Init.Prescaler = 5000-1;
+  htim6.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim6.Init.Period = 1000-1;
+  htim6.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim6) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_UPDATE;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim6, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM6_Init 2 */
+
+  /* USER CODE END TIM6_Init 2 */
 
 }
 
